@@ -11,11 +11,12 @@ use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
 use windows::core::BOOL;
 
-/// A monitor: its device name, desktop rect, physical pixel mode, and primary flag.
+/// A monitor: its device name, desktop rect, the part of it the taskbar leaves free, physical pixel mode, and primary flag.
 #[derive(Clone, Debug)]
 pub(crate) struct Monitor {
     pub(crate) device: String,
     pub(crate) area: RECT,
+    pub(crate) work: RECT,
     pub(crate) physical: (u32, u32),
     pub(crate) primary: bool,
 }
@@ -64,6 +65,7 @@ fn all() -> Vec<Monitor> {
             list.push(Monitor {
                 device: String::from_utf16_lossy(&info.szDevice[..len]),
                 area,
+                work: info.monitorInfo.rcWork,
                 physical,
                 primary: info.monitorInfo.dwFlags & 1 != 0,
             });
@@ -113,6 +115,12 @@ pub(crate) fn chosen() -> Option<&'static Monitor> {
             found
         })
         .as_ref()
+}
+
+/// The work area `[left, top, right, bottom]` of the monitor asked for, in desktop coordinates, for the
+/// title's window to open in; `None` when none was asked for or it is not there.
+pub fn chosen_work_area() -> Option<[i32; 4]> {
+    chosen().map(|m| [m.work.left, m.work.top, m.work.right, m.work.bottom])
 }
 
 /// Physical pixel resolution `(width, height)` of the chosen monitor (or primary),
@@ -190,9 +198,11 @@ mod tests {
     use super::*;
 
     fn mk(device: &str, primary: bool, physical: (u32, u32)) -> Monitor {
+        let area = RECT { left: 0, top: 0, right: physical.0 as i32, bottom: physical.1 as i32 };
         Monitor {
             device: device.to_owned(),
-            area: RECT { left: 0, top: 0, right: physical.0 as i32, bottom: physical.1 as i32 },
+            area,
+            work: area,
             physical,
             primary,
         }

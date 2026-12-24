@@ -206,18 +206,41 @@ pub extern "system" fn CreateWindowExA(
 /// the title: 3840x2160 on a Series X), which can exceed the host's screen.
 /// A top-level window larger than the work area is shrunk to fit, keeping
 /// its proportions, and centred; what it shows is scaled to it (the swap
-/// chain stretches).
+/// chain stretches). With a monitor chosen (`LARP_MONITOR`) the window opens
+/// in the middle of that one, whatever its size; borderless then covers the
+/// monitor the window is on.
 fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
-    let mut area = RECT::default();
-    // SAFETY: `area` receives the primary monitor's work area.
-    let known =
-        unsafe { wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) };
-    let fitted = fit_into(&area, width, height);
-    if !parent.is_null() || known == 0 || fitted == (width, height) {
+    if !parent.is_null() {
         return (x, y, width, height);
     }
-    tracing::debug!(width, height, to = ?fitted, "title window: fitted to the screen");
-    let (w, h) = fitted;
+    let chosen = larp_gpu::monitor::chosen_work_area()
+        .map(|[left, top, right, bottom]| RECT { left, top, right, bottom });
+    let area = chosen.or_else(|| {
+        let mut area = RECT::default();
+        // SAFETY: `area` receives the primary monitor's work area.
+        let known =
+            unsafe { wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) };
+        (known != 0).then_some(area)
+    });
+    let Some(area) = area else { return (x, y, width, height) };
+    let placed = place(&area, chosen.is_some(), (x, y, width, height));
+    if placed != (x, y, width, height) {
+        tracing::debug!(width, height, to = ?placed, "title window: placed on the screen");
+    }
+    placed
+}
+
+/// Where a top-level window asked for at `(x, y, width, height)` opens:
+/// shrunk to fit `area` and centred in it if it is too large, and centred
+/// at its own size too if the player chose the monitor (`chosen`). A size
+/// left to Windows (`CW_USEDEFAULT`) is left alone.
+fn place(
+    area: &RECT, chosen: bool, (x, y, width, height): (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (w, h) = fit_into(area, width, height);
+    if width <= 0 || height <= 0 || (!chosen && (w, h) == (width, height)) {
+        return (x, y, width, height);
+    }
     let left = area.left + (area.right - area.left - w) / 2;
     let top = area.top + (area.bottom - area.top - h) / 2;
     (left, top, w, h)
@@ -608,6 +631,43 @@ pub(crate) fn module() -> HleModule {
             hle_export!(CreateWindowExW),
             hle_export!(CreateWindowExA),
         ],
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::CW_USEDEFAULT;
+
+    use super::place;
+
+    const PRIMARY: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+
+    /// The window opens on the monitor the player chose, right or left of the
+    /// primary one, whether or not it has to shrink (#525).
+    #[test]
+    fn a_window_opens_in_the_middle_of_the_chosen_monitor() {
+        let right = RECT { left: 1920, top: 0, right: 1920 + 3840, bottom: 2160 };
+        assert_eq!(place(&right, true, (0, 0, 1920, 1080)), (1920 + 960, 540, 1920, 1080));
+        assert_eq!(place(&right, true, (0, 0, 3840, 2160)), (1920, 0, 3840, 2160));
+        let left = RECT { left: -2560, top: -200, right: 0, bottom: 1240 };
+        assert_eq!(place(&left, true, (0, 0, 3840, 2160)), (-2560, -200, 2560, 1440));
+        assert_eq!(place(&left, true, (CW_USEDEFAULT, 0, 1280, 720)), (-1920, 160, 1280, 720));
+    }
+
+    /// Without a choice nothing changes: only a window too large for the
+    /// primary monitor is shrunk and centred.
+    #[test]
+    fn without_a_choice_only_a_window_too_large_is_placed() {
+        assert_eq!(place(&PRIMARY, false, (30, 40, 1280, 720)), (30, 40, 1280, 720));
+        assert_eq!(place(&PRIMARY, false, (0, 0, 3840, 2160)), (43, 0, 1834, 1032));
+    }
+
+    #[test]
+    fn a_size_left_to_windows_is_left_alone() {
+        let default = (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT);
+        assert_eq!(place(&PRIMARY, true, default), default);
+        assert_eq!(place(&PRIMARY, false, default), default);
     }
 }
 
