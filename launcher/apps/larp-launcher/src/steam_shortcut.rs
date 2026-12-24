@@ -242,6 +242,23 @@ pub fn accounts(root: &Path) -> Result<Vec<u32>> {
     v.sort();
     Ok(v)
 }
+/// The accounts a shortcut can be added to, the one Steam used last first.
+///
+/// Steam's account numbers start at 1: `userdata/0` is no account's folder, and a shortcut
+/// written there never shows. Steam rewrites an account's `localconfig.vdf` while it is signed
+/// in, so the file's time tells which account is in use. Accounts without one come last, by
+/// number.
+pub fn shortcut_accounts(root: &Path) -> Result<Vec<u32>> {
+    let mut ids = accounts(root)?;
+    ids.retain(|&id| id != 0);
+    ids.sort_by_cached_key(|id| {
+        let used = fs::metadata(root.join(format!("userdata/{id}/config/localconfig.vdf")))
+            .and_then(|md| md.modified())
+            .ok();
+        std::cmp::Reverse(used)
+    });
+    Ok(ids)
+}
 fn client() -> Vec<PathBuf> {
     let mut sys = sysinfo::System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
@@ -307,7 +324,10 @@ pub fn apply(plan: Install<'_>) -> Result<u32> {
 }
 pub fn apply_with_consent(plan: Install<'_>, consent: bool) -> Result<u32> {
     graceful_exit(plan.steam, consent)?;
-    ensure!(accounts(plan.steam)?.contains(&plan.account));
+    ensure!(
+        shortcut_accounts(plan.steam)?.contains(&plan.account),
+        "No such Steam account on this PC"
+    );
     apply_at(plan, ensure_closed)
 }
 fn ensure_closed() -> Result<()> {
@@ -515,6 +535,25 @@ mod tests {
         let exe = r.join("Play GTA VI.exe");
         let id = d.upsert(&exe, &r, false).unwrap();
         assert!(id & 0x80000000 != 0);
+    }
+    #[test]
+    fn shortcut_accounts_start_with_the_one_in_use_and_skip_the_signed_out_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let steam = d.path();
+        for id in ["0", "11", "22", "33", "44", "ac", "anonymous"] {
+            fs::create_dir_all(steam.join("userdata").join(id).join("config")).unwrap();
+        }
+        let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for (id, age) in [("0", 0), ("11", 300), ("33", 100)] {
+            let f = fs::File::create(steam.join(format!("userdata/{id}/config/localconfig.vdf")))
+                .unwrap();
+            f.set_modified(base - std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        // 33 was used last, then 11; 22 and 44 never saved a session here.
+        assert_eq!(shortcut_accounts(steam).unwrap(), [33, 11, 22, 44]);
+        // The report's privacy check still has to know every folder.
+        assert_eq!(accounts(steam).unwrap(), [0, 11, 22, 33, 44]);
     }
     #[test]
     fn five_slots() {

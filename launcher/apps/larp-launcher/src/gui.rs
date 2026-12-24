@@ -552,7 +552,7 @@ impl AppState {
         let steam = libraries
             .iter()
             .flat_map(|p| {
-                steam::accounts(p)
+                steam::shortcut_accounts(p)
                     .unwrap_or_default()
                     .into_iter()
                     .map(move |a| (p.clone(), a))
