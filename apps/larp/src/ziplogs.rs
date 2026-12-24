@@ -1,5 +1,5 @@
 //! `larp zip-logs`: bundles the latest logs and settings into a single `.zip`
-//! with the Windows username stripped out for safe bug reporting.
+//! with the player's names stripped out for safe bug reporting.
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -7,22 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-
-const PROFILES: &str = r"C:\Users";
-
-fn sanitize_text(input: &str) -> String {
-    let mut out = input.to_owned();
-    if let Ok(user) = std::env::var("USERNAME")
-        && user.len() >= 2
-    {
-        for (root, separator) in [(PROFILES, '\\'), (r"c:\users", '\\')] {
-            out = out.replace(&format!("{root}{separator}{user}"), &format!("{root}{separator}<user>"));
-        }
-        let root = PROFILES.replace('\\', "/");
-        out = out.replace(&format!("{root}/{user}"), &format!("{root}/<user>"));
-    }
-    out
-}
+use larp_gpu::bug_bundle::scrub_text;
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -62,11 +47,11 @@ fn decode_text(bytes: &[u8]) -> String {
 }
 
 /// Adds the file at `path`, decoded ([`decode_text`]) and redacted
-/// ([`sanitize_text`]), to `entries` as `zip_name`; a file that cannot be
+/// ([`scrub_text`]), to `entries` as `zip_name`; a file that cannot be
 /// read is left out.
 fn add_text_file(entries: &mut Vec<(String, Vec<u8>)>, zip_name: String, path: &Path) {
     if let Ok(bytes) = fs::read(path) {
-        let clean = sanitize_text(&decode_text(&bytes));
+        let clean = scrub_text(&decode_text(&bytes));
         entries.push((zip_name, clean.into_bytes()));
     }
 }
@@ -261,13 +246,13 @@ pub fn run() -> Result<()> {
         println!("No log files found yet.");
     }
     let kb = fs::metadata(&zip_path).map_or(0, |m| m.len()).div_ceil(1024);
-    println!("Logs zipped ({kb} KB, Windows username stripped): {}", zip_path.display());
+    println!("Logs zipped ({kb} KB, Windows username and PC name stripped): {}", zip_path.display());
     Ok(())
 }
 
 #[cfg(test)]
 mod encoding_tests {
-    use super::{PROFILES, add_text_file, decode_text};
+    use super::{add_text_file, decode_text};
 
     #[test]
     fn unicode_entry_names_are_marked_as_utf8_in_both_headers() {
@@ -288,10 +273,7 @@ mod encoding_tests {
     /// out before: `fs::read_to_string` refused it and nothing said so.
     #[test]
     fn a_utf16_play_log_is_included_and_redacted() {
-        let user = std::env::var("USERNAME").expect("USERNAME, which the redaction reads");
-        assert!(user.len() >= 2, "a USERNAME the redaction acts on");
-        let root = PROFILES.replace('\\', "/");
-        let text = format!("INFO mods: {PROFILES}\\{user}\\Larp\\bin\\larp.exe\r\nINFO cache: {root}/{user}/Larp\r\nERROR device removed\r\n");
+        let text = "INFO mods: C:\\Users\\Quintessa\\Larp\\bin\\larp.exe\r\nINFO cache: C:/Users/Quintessa/Larp\r\nERROR device removed\r\n";
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         let dir = std::env::temp_dir().join(format!("larp-ziplogs-{}", std::process::id()));
@@ -305,8 +287,25 @@ mod encoding_tests {
         let got = String::from_utf8(entries[0].1.clone()).expect("UTF-8 in the zip");
         assert_eq!(
             got,
-            format!("INFO mods: {PROFILES}\\<user>\\Larp\\bin\\larp.exe\r\nINFO cache: {root}/<user>/Larp\r\nERROR device removed\r\n")
+            "INFO mods: C:\\Users\\<USER>\\Larp\\bin\\larp.exe\r\nINFO cache: C:/Users/<USER>/Larp\r\nERROR device removed\r\n"
         );
+    }
+
+    /// The name goes however a log writes the path: with the doubled backslashes of `{:?}`, in any
+    /// case, on any drive and for any user, not only `C:\Users\<USERNAME>` as typed.
+    #[test]
+    fn a_user_folder_is_redacted_however_it_is_written() {
+        let debug = format!("model_dir=Some({:?})", r"C:\Users\Quintessa\larp");
+        for (line, want) in [
+            (debug.as_str(), r#"model_dir=Some("C:\\Users\\<USER>\\larp")"#),
+            (r"C:\USERS\QUINTESSA\larp", r"C:\USERS\<USER>\larp"),
+            (r"D:\Users\Quintessa\larp", r"D:\Users\<USER>\larp"),
+            (r"C:\Users\Someone Else\larp", r"C:\Users\<USER>\larp"),
+            (r"Z:\home\quintessa\larp", r"Z:\home\<USER>\larp"),
+            ("/home/quintessa/larp", "/home/<USER>/larp"),
+        ] {
+            assert_eq!(super::scrub_text(line), want, "{line}");
+        }
     }
 
     #[test]

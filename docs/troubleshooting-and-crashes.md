@@ -157,7 +157,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 ## 5. How to Report a Bug Properly (`larp zip-logs`)
 
-If your issue isn't solved above, bundle your logs safely in one click (this **automatically strips your Windows username** from all paths!):
+If your issue isn't solved above, bundle your logs safely in one click (this **automatically strips your Windows username and PC name**!):
 
 1. Open **PowerShell** or **Command Prompt** and run:
    ```powershell

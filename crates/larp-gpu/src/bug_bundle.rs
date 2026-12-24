@@ -117,6 +117,12 @@ pub(crate) fn note_gpu(name: &str, vram_mb: usize) {
     *lock(&GPU) = Some(format!("{name} ({vram_mb} MB)"));
 }
 
+/// `text` without the player's names, as the bug bundle's own files have it: the profile folder, any
+/// user folder's name, the computer's name and the account name. For `larp zip-logs`.
+pub fn scrub_text(text: &str) -> String {
+    Scrub::from_env(&|key| std::env::var(key).ok()).text(text)
+}
+
 /// Asks for a bug bundle. `false` when refused: in a bench run, while one is being made, or within
 /// [`COOLDOWN_S`] seconds of the last.
 #[cold]
