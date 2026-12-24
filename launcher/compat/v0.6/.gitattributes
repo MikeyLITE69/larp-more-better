@@ -1,2 +1,5 @@
+# index.sha256 is signed and lists the hash of the JSON files here, so Git must not change a
+# byte of them: with core.autocrlf the launcher refused its own fixture.
+* -text
 index.sig binary
 fixture.pub binary
